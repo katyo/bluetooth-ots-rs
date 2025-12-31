@@ -105,6 +105,10 @@ impl tokio::io::AsyncWrite for L2capStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        let mtu = self.inner.get_ref().inner.send_mtu()?;
+        let len = std::cmp::min(buf.len(), mtu);
+        let buf = &buf[..len];
+
         loop {
             let mut guard = ready!(self.inner.poll_write_ready(cx))?;
 

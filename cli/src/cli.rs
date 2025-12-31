@@ -23,6 +23,10 @@ pub struct Args {
     #[arg(short, long)]
     pub privileged: bool,
 
+    /// Preferred MTU for the connection
+    #[arg(short, long)]
+    pub mtu: Option<usize>,
+
     /// Client action to do
     #[command(subcommand)]
     pub action: Action,
@@ -53,6 +57,26 @@ pub enum Action {
     /// Write object data
     #[command(alias = "w")]
     Write(WriteArgs),
+
+    /// Create object
+    #[command(alias = "c")]
+    Create(CreateArgs),
+}
+
+/// Object create args
+#[derive(Parser, Debug)]
+pub struct CreateArgs {
+    /// Size of object
+    #[arg(short, long)]
+    pub size: usize,
+
+    /// Type of object (UUID)
+    #[arg(
+        short = 'T',
+        long,
+        default_value = "00002aca-0000-1000-8000-00805f9b34fb"
+    )] // Default to unspecified
+    pub type_: String,
 }
 
 /// Service info args

@@ -257,7 +257,10 @@ impl L2capSocket {
     }
 
     pub fn recv_mtu(&self) -> Result<usize> {
-        Ok(getsockopt::<u16>(&self.inner, libc::SOL_BLUETOOTH, SockOpt::BtRcvMtu as _)? as _)
+        match getsockopt::<u16>(&self.inner, libc::SOL_BLUETOOTH, SockOpt::BtRcvMtu as _) {
+            Ok(mtu) if mtu > 0 => Ok(mtu as _),
+            _ => Ok(64), // Safe L2CAP LE default
+        }
     }
 
     pub fn set_recv_mtu(&self, mtu: usize) -> Result<()> {
@@ -271,7 +274,10 @@ impl L2capSocket {
     }
 
     pub fn send_mtu(&self) -> Result<usize> {
-        Ok(getsockopt::<u16>(&self.inner, libc::SOL_BLUETOOTH, SockOpt::BtSndMtu as _)? as _)
+        match getsockopt::<u16>(&self.inner, libc::SOL_BLUETOOTH, SockOpt::BtSndMtu as _) {
+            Ok(mtu) if mtu > 0 => Ok(mtu as _),
+            _ => Ok(64), // Safe L2CAP LE default
+        }
     }
 
     pub fn set_send_mtu(&self, mtu: usize) -> Result<()> {

@@ -2,13 +2,13 @@ use bluez_async::BluetoothSession;
 use bluez_async_ots::{ClientConfig, CoreError, DirEntries, OtsClient};
 use core::time::Duration;
 use either::Either;
-use tokio::{io::AsyncReadExt, time::sleep};
+use tokio::time::sleep;
 
 #[cfg(all(feature = "log", not(feature = "tracing")))]
 use log::{debug, info, trace, warn};
 
 #[cfg(feature = "tracing")]
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, info, warn};
 
 #[cfg(not(any(feature = "log", feature = "tracing")))]
 #[macro_use]
@@ -81,6 +81,7 @@ async fn main() -> Result<()> {
 
     let config = ClientConfig {
         privileged: args.privileged,
+        preferred_mtu: args.mtu,
         ..Default::default()
     };
 
@@ -158,6 +159,7 @@ async fn main() -> Result<()> {
         List(args) => args.run(&ots).await?,
         Read(args) => args.run(&ots).await?,
         Write(args) => args.run(&ots).await?,
+        Create(args) => args.run(&ots).await?,
     }
 
     if !connected {
@@ -166,6 +168,17 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+impl cli::CreateArgs {
+    pub async fn run(&self, ots: &OtsClient) -> Result<()> {
+        let type_ = uuid::Uuid::parse_str(&self.type_).map_err(|_| Error::HexError)?;
+
+        ots.create(self.size, type_).await?;
+
+        println!("Object created successfully");
+        Ok(())
+    }
 }
 
 impl cli::InfoArgs {
@@ -365,11 +378,14 @@ impl cli::ReadArgs {
     pub async fn run(&self, ots: &OtsClient) -> Result<()> {
         self.object.select(ots).await?;
 
-        let data = ots.read(self.range.offset, self.range.length).await?;
-
         if let Some(file) = &self.file {
-            tokio::fs::write(file, data).await?;
+            let mut stm = ots
+                .read_stream(self.range.offset, self.range.length)
+                .await?;
+            let mut file = tokio::fs::File::create(file).await?;
+            tokio::io::copy(&mut stm, &mut file).await?;
         } else {
+            let data = ots.read(self.range.offset, self.range.length).await?;
             print!("{}", HexDump(&data));
         }
 
@@ -379,20 +395,32 @@ impl cli::ReadArgs {
 
 impl cli::WriteArgs {
     pub async fn run(&self, ots: &OtsClient) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+
         self.object.select(ots).await?;
 
-        let data = if let Some(file) = &self.file {
+        let mode = if self.truncate {
+            bluez_async_ots::WriteMode::Truncate
+        } else {
+            bluez_async_ots::WriteMode::default()
+        };
+
+        if let Some(file) = &self.file {
             if file == std::path::Path::new("-") {
-                // read from stdin
-                let mut data = Vec::new();
-                tokio::io::stdin().read_to_end(&mut data).await?;
-                data
+                let mut stm = ots
+                    .write_stream(self.range.offset, self.range.length, mode)
+                    .await?;
+                let mut stdin = tokio::io::stdin();
+                tokio::io::copy(&mut stdin, &mut stm).await?;
             } else {
-                // read from file
-                tokio::fs::read(file).await?
+                let mut stm = ots
+                    .write_stream(self.range.offset, self.range.length, mode)
+                    .await?;
+                let mut file = tokio::fs::File::open(file).await?;
+                tokio::io::copy(&mut file, &mut stm).await?;
             }
         } else {
-            // read from stdin
+            // read from stdin as hex string
             let mut data = Vec::new();
             tokio::io::stdin().read_to_end(&mut data).await?;
             let chars = core::str::from_utf8(&data)?.chars();
@@ -400,7 +428,6 @@ impl cli::WriteArgs {
             let mut half = None;
             for chr in chars {
                 if chr.is_whitespace() {
-                    // skip spaces
                     continue;
                 }
                 if let Some(dig) = chr.to_digit(16) {
@@ -414,31 +441,21 @@ impl cli::WriteArgs {
                     return Err(Error::HexError);
                 }
             }
-            data
-        };
-
-        let data = if let Some(len) = self.range.length {
-            if data.len() > len {
-                eprintln!(
-                    "Input data will be truncated to {len} bytes because length argument used"
-                );
-                &data[..len]
+            let data = if let Some(len) = self.range.length {
+                if data.len() > len {
+                    eprintln!(
+                        "Input data will be truncated to {len} bytes because length argument used"
+                    );
+                    &data[..len]
+                } else {
+                    &data[..]
+                }
             } else {
                 &data[..]
-            }
-        } else {
-            &data[..]
-        };
-
-        trace!("{}", HexDump(data));
-
-        let mode = if self.truncate {
-            bluez_async_ots::WriteMode::Truncate
-        } else {
-            bluez_async_ots::WriteMode::default()
-        };
-
-        ots.write(self.range.offset, data, mode).await?;
+            };
+            let len = ots.write(self.range.offset, data, mode).await?;
+            println!("Write {len} bytes");
+        }
 
         Ok(())
     }
