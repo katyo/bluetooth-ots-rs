@@ -3,10 +3,10 @@
 #![doc = include_str!("../README.md")]
 
 #[cfg(all(feature = "log", not(feature = "tracing")))]
-use log::{debug, info, trace};
+use log::{debug, info, trace, warn};
 
 #[cfg(feature = "tracing")]
-use tracing::{debug, info, trace};
+use tracing::{debug, info, trace, warn};
 
 #[cfg(not(any(feature = "log", feature = "tracing")))]
 #[macro_use]
@@ -109,6 +109,9 @@ pub struct ClientConfig {
 
     /// L2cap socket security to set
     pub security: Option<Security>,
+
+    /// Preferred MTU for the connection
+    pub preferred_mtu: Option<usize>,
 }
 
 /// Object Transfer Service (OTS) client
@@ -130,6 +133,7 @@ pub struct OtsClient {
     prop_chr: CharacteristicId,
     crt_chr: Option<CharacteristicId>,
     mod_chr: Option<CharacteristicId>,
+    preferred_mtu: Option<usize>,
 }
 
 impl AsRef<BluetoothSession> for OtsClient {
@@ -353,6 +357,7 @@ impl OtsClient {
             prop_chr,
             crt_chr,
             mod_chr,
+            preferred_mtu: config.preferred_mtu,
         })
     }
 
@@ -496,6 +501,15 @@ impl OtsClient {
         if let Some(security) = self.sock_security.as_ref() {
             socket.set_security(security)?;
         }
+        if let Some(mtu) = self.preferred_mtu {
+            debug!("Requesting preferred MTU: {}", mtu);
+            if let Err(e) = socket.set_recv_mtu(mtu) {
+                warn!("Failed to set preferred receive MTU {}: {}", mtu, e);
+            }
+            if let Err(e) = socket.set_send_mtu(mtu) {
+                warn!("Failed to set preferred send MTU {}: {}", mtu, e);
+            }
+        }
         debug!("Bind to {:?}", self.adapter_addr);
         socket.bind(&self.adapter_addr)?;
         debug!("Connect to {:?}", self.device_addr);
@@ -523,21 +537,10 @@ impl OtsClient {
     pub async fn read(&self, offset: usize, length: Option<usize>) -> Result<Vec<u8>> {
         use tokio::io::AsyncReadExt;
 
-        let length = if let Some(length) = length {
-            length
-        } else {
-            self.size().await?.current
-        };
+        let mut stm = self.read_stream(offset, length).await?;
+        let mut buffer = Vec::new();
 
-        let mut buffer = Vec::with_capacity(length);
-        #[allow(clippy::uninit_vec)]
-        unsafe {
-            buffer.set_len(length)
-        };
-
-        let mut stm = self.read_base(offset, length).await?;
-
-        stm.read_exact(&mut buffer[..length]).await?;
+        stm.read_to_end(&mut buffer).await?;
 
         Ok(buffer)
     }
@@ -589,7 +592,13 @@ impl OtsClient {
 
         let mut stm = self.write_base(offset, length, mode).await?;
 
-        stm.write_all(&buffer[..length]).await?;
+        // Calculate chunk size from MTU
+        let mtu = stm.send_mtu()?;
+        debug!("Writing {} bytes in chunks of {}", length, mtu);
+
+        for chunk in buffer[..length].chunks(mtu) {
+            stm.write_all(chunk).await?;
+        }
 
         Ok(length)
     }

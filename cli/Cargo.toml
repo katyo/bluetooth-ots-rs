@@ -39,6 +39,10 @@ optional = true
 workspace = true
 features = ["macros", "rt", "rt-multi-thread", "fs", "io-std"]
 
+[dependencies.uuid]
+version = "1.0"
+features = ["v4", "serde"]
+
 [features]
 default = ["tracing"]
 log = ["dep:log", "bluez-async-ots/log", "pretty_env_logger"]
